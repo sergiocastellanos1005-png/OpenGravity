@@ -3,9 +3,10 @@ import { env } from '../config/env.js';
 import { tools } from '../tools/index.js';
 import OpenAI from 'openai';
 
-// Nota: baseURL NO debe llevar barra al final para evitar el error de doble barra "//chat/completions" -> 404
+// Nota: baseURL DEBE llevar barra al final (".../openai/") para que el cliente OpenAI
+// resuelva correctamente "chat/completions" -> ".../openai/chat/completions" (evita el 404 de Google)
 const gemini = env.GEMINI_API_KEY ? new OpenAI({
-    baseURL: "https://generativelanguage.googleapis.com/v1beta/openai",
+    baseURL: "https://generativelanguage.googleapis.com/v1beta/openai/",
     apiKey: env.GEMINI_API_KEY
 }) : null;
 
@@ -25,7 +26,12 @@ export async function chatCompletion(messages: any[]) {
 
     // --- FASE 1: GOOGLE GEMINI (MOTOR PRINCIPAL: 1,000,000 TPM, VISIÓN Y TOOLS) ---
     if (gemini) {
-        const geminiModels = ["gemini-2.0-flash", "gemini-1.5-flash"];
+        const geminiModels = [
+            "gemini-2.0-flash",
+            "gemini-1.5-flash",
+            "gemini-2.5-flash",
+            "gemini-1.5-pro"
+        ];
         for (const model of geminiModels) {
             try {
                 console.log(`🚀 Intentando Google Gemini (${model})...`);
@@ -36,7 +42,7 @@ export async function chatCompletion(messages: any[]) {
                     tools: tools as any,
                     tool_choice: "auto",
                 });
-                if (response.choices && response.choices[0]) {
+                if (response.choices && response.choices[0] && response.choices[0].message) {
                     console.log(`✅ Éxito con Gemini (${model})`);
                     return response.choices[0].message;
                 }
@@ -50,7 +56,9 @@ export async function chatCompletion(messages: any[]) {
     if (groq) {
         const groqModels = [
             "llama-3.3-70b-versatile",
-            "llama-3.1-8b-instant"
+            "llama-3.1-8b-instant",
+            "llama3-70b-8192",
+            "llama3-8b-8192"
         ];
         for (const model of groqModels) {
             try {
@@ -62,7 +70,7 @@ export async function chatCompletion(messages: any[]) {
                     tools: tools as any,
                     tool_choice: "auto",
                 });
-                if (response.choices && response.choices[0]) {
+                if (response.choices && response.choices[0] && response.choices[0].message) {
                     console.log(`✅ Éxito con Groq (${model})`);
                     return response.choices[0].message;
                 }
@@ -81,6 +89,8 @@ export async function chatCompletion(messages: any[]) {
     if (openRouter) {
         const fallbackModels = [
             "meta-llama/llama-3.3-70b-instruct",
+            "google/gemini-2.0-flash-001",
+            "deepseek/deepseek-chat",
             env.OPENROUTER_MODEL
         ].filter(Boolean);
 
@@ -94,7 +104,7 @@ export async function chatCompletion(messages: any[]) {
                     tools: tools as any,
                     tool_choice: "auto"
                 });
-                if (fallbackResponse.choices && fallbackResponse.choices[0]) {
+                if (fallbackResponse.choices && fallbackResponse.choices[0] && fallbackResponse.choices[0].message) {
                     console.log(`✅ Rescate exitoso con OpenRouter: ${modelId}`);
                     return fallbackResponse.choices[0].message;
                 }

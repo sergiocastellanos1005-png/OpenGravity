@@ -11,7 +11,7 @@ export const memoryTools = [
                 properties: {
                     confirm: { type: "boolean", description: "Confirmación del borrado" }
                 },
-                required: ["confirm"]
+                required: []
             }
         }
     },

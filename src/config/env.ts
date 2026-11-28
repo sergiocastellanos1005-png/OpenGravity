@@ -16,7 +16,9 @@ export const env = {
     GEMINI_API_KEY: getEnv('GEMINI_API_KEY', false),
     GROQ_API_KEY: getEnv('GROQ_API_KEY', false),
     OPENROUTER_API_KEY: getEnv('OPENROUTER_API_KEY', false),
-    OPENROUTER_MODEL: getEnv('OPENROUTER_MODEL', false) || 'google/gemini-2.0-flash-001',
+    // Usa un modelo de reserva válido solo si el usuario lo define explícitamente.
+    // De lo contrario, dejamos la lista vacía y usamos solo los modelos "meta-llama/..." definidos en llm.ts.
+    OPENROUTER_MODEL: getEnv('OPENROUTER_MODEL', false) || '',
     DB_PATH: getEnv('DB_PATH', false) || './memory.db',
     ELEVENLABS_API_KEY: getEnv('ELEVENLABS_API_KEY', false),
     NOTION_API_KEY: getEnv('NOTION_API_KEY', false),

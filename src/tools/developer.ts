@@ -59,14 +59,15 @@ export const developerTools = [
                 type: "object",
                 properties: {
                     path: { type: "string", default: "./", description: "Ruta a listar" }
-                }
+                },
+                required: []
             }
         }
     }
 ];
 
 export async function handleDeveloperTool(name: string, args: any): Promise<string> {
-    const rootDir = process.cwd();
+    const rootDir = join(__dirname, '../../..'); // Use project root as base directory
     
     try {
         switch (name) {

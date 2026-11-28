@@ -3,7 +3,7 @@ import { chatCompletion } from './llm.js';
 import { executeTool } from '../tools/index.js';
 import { getSystemPrompt } from './system.js';
 
-const MAX_ITERATIONS = 30;
+const MAX_ITERATIONS = 15;
 const userLocks = new Set<number>();
 
 function parseMessageForLLM(msg: Message) {
@@ -11,10 +11,10 @@ function parseMessageForLLM(msg: Message) {
         try {
             const parsed = JSON.parse(msg.content);
             if (msg.role === 'assistant' && parsed.tool_calls) {
-                return { role: 'assistant', content: '', tool_calls: parsed.tool_calls };
+                return { role: 'assistant', content: null, tool_calls: parsed.tool_calls };
             }
             if (msg.role === 'tool' && parsed.tool_call_id) {
-                return { role: 'tool', content: parsed.content, name: parsed.name, tool_call_id: parsed.tool_call_id };
+                return { role: 'tool', content: String(parsed.content), tool_call_id: parsed.tool_call_id };
             }
         } catch (e) {}
     }
@@ -51,38 +51,39 @@ export async function processUserMessage(userId: number, text: string): Promise<
 
         let iterations = 0;
         const usedTools = new Set<string>();
+
+        // Cargamos historial y contexto inicial
+        const history = memory.getHistory(userId, 15);
+        const now = new Date();
+        const dateStr = now.toLocaleDateString('es-ES', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        
+        const userProfile = memory.getProfile(userId);
+        const systemPrompt = getSystemPrompt(userProfile || undefined);
+        
+        // El array messages se inicializa una vez y preserva los resultados de herramientas entre iteraciones
+        const messages: any[] = [
+            { role: 'system', content: `${systemPrompt}\n\nFECHA Y HORA ACTUAL: ${dateStr}` },
+            ...history.map(parseMessageForLLM).filter(Boolean)
+        ];
         
         while (iterations < MAX_ITERATIONS) {
             iterations++;
-
-            const history = memory.getHistory(userId, 15); // Aumentamos a 15 mensajes para mejor contexto
-            
-            const now = new Date();
-            const dateStr = now.toLocaleDateString('es-ES', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-            
-            const userProfile = memory.getProfile(userId);
-            const systemPrompt = getSystemPrompt(userProfile || undefined);
-            
-            const messages: any[] = [
-                { role: 'system', content: `${systemPrompt}\n\nFECHA Y HORA ACTUAL: ${dateStr}` },
-                ...history.map(parseMessageForLLM).filter(Boolean)
-            ];
 
             try {
                 const responseMessage = await chatCompletion(messages) as any;
 
                 if (!responseMessage) {
-                    return "Lo siento, la IA no me devolvió una respuesta válida.";
+                    return "Lo siento, el motor de inteligencia artificial no devolvió una respuesta válida.";
                 }
 
-                // Compatibilidad: Si el modelo emitió el llamado en texto <function(nombre)={args}></function>
+                // 1. Compatibilidad: Si el modelo emitió el llamado en texto <function(nombre)={args}></function>
                 if (responseMessage.content && responseMessage.content.includes('<function(')) {
                     const funcRegex = /<function\((\w+)\)=(.*?)><\/function>/gs;
                     let match;
                     let toolResults = "";
                     while ((match = funcRegex.exec(responseMessage.content)) !== null) {
                         const functionName = match[1];
-                        let functionArgs = {};
+                        let functionArgs: any = {};
                         try {
                             functionArgs = JSON.parse(match[2].trim());
                         } catch {
@@ -93,26 +94,33 @@ export async function processUserMessage(userId: number, text: string): Promise<
                         try {
                             console.log(`🔨 Ejecutando herramienta textual: ${functionName}`, functionArgs);
                             const res = await executeTool(functionName, userId, functionArgs);
-                            toolResults += `\n[Resultado de ${functionName}]:\n${typeof res === 'string' ? res : JSON.stringify(res)}\n`;
+                            const resStr = typeof res === 'string' ? res : JSON.stringify(res);
+                            toolResults += `\n[Resultado de ${functionName}]:\n${resStr}\n`;
                         } catch (err: any) {
                             console.warn(`Error ejecutando ${functionName}:`, err.message);
+                            toolResults += `\n[Error en ${functionName}]: ${err.message}\n`;
                         }
                     }
 
                     if (toolResults) {
                         messages.push({
+                            role: 'assistant',
+                            content: responseMessage.content
+                        });
+                        messages.push({
                             role: 'user',
-                            content: `Información obtenida en tiempo real para tu consulta:${toolResults}\nPor favor responde ahora a mi pregunta usando estos datos.`
+                            content: `[Información obtenida en tiempo real de las herramientas]:\n${toolResults}\nPor favor responde ahora a mi pregunta usando estos datos de manera amigable y clara.`
                         });
                         continue;
                     }
                 }
 
+                // 2. Herramientas estructuradas estándar (tool_calls)
                 if (responseMessage.tool_calls && responseMessage.tool_calls.length > 0) {
-                    const toolNames = responseMessage.tool_calls.map((tc: any) => tc.function.name);
+                    const toolNames = responseMessage.tool_calls.map((tc: any) => tc.function?.name || tc.name);
                     for (const name of toolNames) {
                         const count = [...usedTools].filter(t => t === name).length;
-                        if (count >= 5) { // Un poco más de margen
+                        if (count >= 5) {
                             return "He intentado resolver esto varias veces sin éxito. Por favor, intenta preguntar de otra forma.";
                         }
                         usedTools.add(name);
@@ -122,45 +130,78 @@ export async function processUserMessage(userId: number, text: string): Promise<
                         tool_calls: responseMessage.tool_calls
                     }));
 
+                    messages.push({
+                        role: 'assistant',
+                        content: responseMessage.content || null,
+                        tool_calls: responseMessage.tool_calls
+                    });
+
                     for (const toolCall of responseMessage.tool_calls) {
                         const tc = toolCall as any;
-                        const functionName = tc.function.name;
+                        const functionName = tc.function?.name || tc.name;
                         let functionArgs = {};
                         try {
-                            functionArgs = JSON.parse(tc.function.arguments || '{}');
+                            functionArgs = JSON.parse(tc.function?.arguments || '{}');
                         } catch (e) {
-                            const cleaned = (tc.function.arguments || '{}').replace(/\n/g, '\\n');
+                            const cleaned = (tc.function?.arguments || '{}').replace(/\n/g, '\\n');
                             try {
                                 functionArgs = JSON.parse(cleaned);
                             } catch {
+                                const errMsg = "Error: Formato de argumentos inválido.";
                                 memory.addMessage(userId, 'tool', JSON.stringify({
                                     tool_call_id: toolCall.id,
                                     name: functionName,
-                                    content: `Error: Formato de argumentos inválido.`
+                                    content: errMsg
                                 }));
+                                messages.push({
+                                    role: 'tool',
+                                    tool_call_id: toolCall.id,
+                                    content: errMsg
+                                });
                                 continue;
                             }
                         }
                         
                         try {
+                            console.log(`🔨 Ejecutando herramienta structured: ${functionName}`, functionArgs);
                             const result = await executeTool(functionName, userId, functionArgs);
+                            const resultStr = typeof result === 'string' ? result : JSON.stringify(result);
                             memory.addMessage(userId, 'tool', JSON.stringify({
                                 tool_call_id: toolCall.id,
                                 name: functionName,
-                                content: typeof result === 'string' ? result : JSON.stringify(result)
+                                content: resultStr
                             }));
+                            messages.push({
+                                role: 'tool',
+                                tool_call_id: toolCall.id,
+                                content: resultStr
+                            });
                         } catch (error: any) {
+                            const errorMsg = `Error: ${error.message}`;
                             memory.addMessage(userId, 'tool', JSON.stringify({
                                 tool_call_id: toolCall.id,
                                 name: functionName,
-                                content: `Error: ${error.message}`
+                                content: errorMsg
                             }));
+                            messages.push({
+                                role: 'tool',
+                                tool_call_id: toolCall.id,
+                                content: errorMsg
+                            });
                         }
                     }
                     continue;
                 }
 
-                const finalContent = responseMessage.content || "No pude generar una respuesta.";
+                // 3. Respuesta final de texto
+                let finalContent = responseMessage.content;
+                if (!finalContent || finalContent.trim().length === 0) {
+                    finalContent = "Disculpa, no pude procesar la respuesta adecuadamente. ¿Podrías intentar de nuevo o preguntar de otra forma?";
+                }
+
+                // Limpiar cualquier residuo de etiquetas <function> si quedaron en la respuesta
+                finalContent = finalContent.replace(/<function\(.*?\)><\/function>/gs, '').trim();
+
                 memory.addMessage(userId, 'assistant', finalContent);
                 return finalContent;
 
@@ -173,7 +214,7 @@ export async function processUserMessage(userId: number, text: string): Promise<
             }
         }
 
-        return "Me he perdido intentando resolver tu solicitud después de muchos pasos. ¿Podrías ser más específico?";
+        return "He realizado varios pasos buscando resolver tu solicitud pero no pude completarla. ¿Podrías especificar qué dato necesitas exactamente?";
     } finally {
         userLocks.delete(userId);
     }
